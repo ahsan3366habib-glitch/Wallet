@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>বেকায়দা Wallet</title>
+<style>
+:root{--bg:#eef4ff;--g:rgba(255,255,255,.7);--bd:#fff;--t:#0b1f44;--a:#1d4ed8}
+.dark{--bg:#07101f;--g:rgba(30,48,82,.6);--bd:rgba(147,197,253,.22);--t:#f0f6ff;--a:#93c5fd}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 90% 0,rgba(59,130,246,.45),transparent 45%) fixed,var(--bg);color:var(--t);font-family:system-ui,sans-serif}
+main{max-width:430px;margin:auto;padding:16px 16px 100px}
+.c,input,select,button,nav{background:var(--g);border:1px solid var(--bd);border-radius:18px;backdrop-filter:blur(16px);color:var(--t);font:inherit;box-shadow:0 6px 20px rgba(37,99,235,.12)}
+.c{padding:14px;margin:10px 0}
+input,select{width:100%;box-sizing:border-box;padding:12px;margin:5px 0}
+button{padding:10px 14px;margin:3px;cursor:pointer}
+.p{background:#1d4ed8;color:#fff}
+.r{display:flex;justify-content:space-between;align-items:center;gap:8px}
+nav{position:fixed;bottom:10px;left:8px;right:8px;max-width:414px;margin:auto;display:flex;padding:4px}
+nav button{flex:1;padding:10px 0;font-size:13px}
+</style>
+</head>
+<body>
+<main id="app">লোড হচ্ছে…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient('https://tdscwpykhzxbalkglxzo.supabase.co', 'sb_publishable_ofxSuapBcRHBrFS7StKNjw_AqL7j5ZF');
+const $ = (id) => document.getElementById(id);
+const val = (id) => $(id).value.trim();
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const money = (n) => '৳ ' + Number(n || 0).toLocaleString('bn-BD');
+let fam, wallets = [], tx = [], page = 'Home', past = [], editing = null;
+document.documentElement.className = localStorage.theme || '';
+
+const LISTS = {
+  Budget: ['budgets', [['category', 'খাত'], ['limit_amount', 'সীমা (৳)'], ['month', 'মাস', 'date']]],
+  Savings: ['savings_goals', [['name', 'লক্ষ্য'], ['target', 'টার্গেট (৳)'], ['saved', 'জমা (৳)']]],
+  Loan: ['loans', [['person', 'কার সাথে'], ['direction', 'lent (দিয়েছি) / borrowed (নিয়েছি)'], ['amount', 'পরিমাণ']]],
+  Bills: ['bills', [['name', 'বিল'], ['amount', 'পরিমাণ'], ['due_date', 'শেষ তারিখ', 'date']]],
+  Notice: ['notices', [['body', 'নোটিশ']]]
+};
+
+async function run(query) {
+  const { data, error } = await query;
+  if (error) { alert(error.message); throw error; }
+  return data;
+}
+function go(p) { if (p !== page) past.push(page); page = p; editing = null; render(); }
+function back() { page = past.pop() || 'Home'; editing = null; render(); }
+
+async function start() {
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) {
+    $('app').innerHTML = `<h2>বেকায়দা Wallet</h2><input id="num" type="tel" placeholder="মোবাইল নম্বর"><input id="pw" type="password" placeholder="পাসওয়ার্ড (৬+ অক্ষর)"><button class="p" onclick="auth(false)">Login</button><button onclick="auth(true)">নতুন Account</button>`;
+    return;
+  }
+  const rows = await run(db.from('families').select('*').limit(1));
+  fam = rows[0];
+  if (!fam) {
+    $('app').innerHTML = `<h2>পরিবার</h2><input id="fn" placeholder="পরিবারের নাম"><button class="p" onclick="family('create_family',{p_name:val('fn')||'আমার পরিবার'})">তৈরি করুন</button><input id="code" placeholder="Invite code"><button onclick="family('join_family',{p_code:val('code')})">Join করুন</button>`;
+    return;
+  }
+  if (!localStorage.me) {
+    $('app').innerHTML = `<h2>আপনি কে?</h2><input id="me" placeholder="আপনার নাম"><button class="p" onclick="localStorage.me=val('me');start()">শুরু করুন</button>`;
+    return;
+  }
+  render();
+}
+async function auth(isNew) {
+  const num = val('num').replace(/\D/g, '');
+  if (num.length !== 11) return alert('১১ সংখ্যার নম্বর দিন (ইংরেজি সংখ্যায়)');
+  const cred = { email: num + '@bekayda-wallet.app', password: $('pw').value };
+  await run(isNew ? db.auth.signUp(cred) : db.auth.signInWithPassword(cred));
+  start();
+}
+async function family(fn, args) { await run(db.rpc(fn, args)); start(); }
+async function logout() { await db.auth.signOut(); localStorage.removeItem('me'); page = 'Home'; past = []; start(); }
+
+async function render() {
+  const at = page;
+  wallets = await run(db.from('wallet_balances').select('*').eq('family_id', fam.id).order('name'));
+  tx = await run(db.from('transactions').select('*').eq('family_id', fam.id).order('created_at', { ascending: false }).limit(100));
+  let h = `<div class="r">${past.length ? '<button aria-label="Back" onclick="back()">‹</button>' : ''}<b style="flex:1">বেকায়দা Wallet · ${at}</b><button onclick="go('Profile')">${esc(localStorage.me)}</button></div>`;
+  const options = wallets.map((w) => `<option value="${w.id}">${esc(w.name)} (${money(w.balance)})</option>`).join('');
+  if (at === 'Home') {
+    h += `<div class="c p">মোট ব্যালেন্স<h1>${money(wallets.reduce((a, w) => a + Number(w.balance), 0))}</h1></div>`;
+    h += wallets.map((w) => `<div class="c r"><span>${esc(w.name)}</span><b>${money(w.balance)}</b></div>`).join('');
+    h += Object.keys(LISTS).map((k) => `<button onclick="go('${k}')">${k}</button>`).join('');
+  }
+  if (at === 'Home' || at === 'History') {
+    if (at === 'History') h += `<input placeholder="খুঁজুন" oninput="document.querySelectorAll('.tx').forEach(e=>e.hidden=!e.textContent.includes(this.value))">`;
+    h += (at === 'Home' ? tx.slice(0, 5) : tx).map((x) => `<div class="c tx"><div class="r"><span>${esc(x.category || x.type)} · ${esc(x.member_name)}</span><b>${x.type === 'income' ? '+' : x.type === 'expense' ? '−' : '⇄'} ${money(x.amount)}</b></div><small>${x.status}</small><div>${x.status === 'pending' ? `<button onclick="status('${x.id}','approved')">Approve</button><button onclick="status('${x.id}','rejected')">Reject</button>` : ''}<button onclick="edit('${x.id}')">Edit</button><button onclick="del('${x.id}')">Delete</button></div></div>`).join('');
+  }
+  if (at === 'Add') {
+    h += `<div class="c"><select id="type"><option value="expense">ব্যয়</option><option value="income">আয়</option><option value="transfer">Transfer</option></select><input id="amt" type="number" placeholder="পরিমাণ"><input id="cat" placeholder="খাত (বাজার, বেতন…)">Wallet<select id="from">${options}</select>Transfer হলে কোথায়<select id="to">${options}</select><button class="p" onclick="save()">সেভ করুন</button></div>`;
+  }
+  if (at === 'Reports') {
+    const by = {};
+    tx.filter((x) => x.type === 'expense' && x.status === 'approved').forEach((x) => by[x.category] = (by[x.category] || 0) + Number(x.amount));
+    h += Object.entries(by).map(([k, v]) => `<div class="c r"><span>${esc(k)}</span><b>${money(v)}</b></div>`).join('') || '<p>এখনো কোনো খরচ নেই</p>';
+  }
+  if (at === 'Family') h += `<div class="c">Invite Code<h2>${esc(fam.invite_code)}</h2></div>`;
+  if (at === 'Profile') h += `<div class="c"><button onclick="theme('')">Light</button><button onclick="theme('dark')">Dark</button><button onclick="localStorage.removeItem('me');start()">সদস্য বদলান</button><button onclick="logout()">Logout</button></div>`;
+  if (LISTS[at]) {
+    const [table, fields] = LISTS[at];
+    const rows = await run(db.from(table).select('*').eq('family_id', fam.id));
+    h += rows.map((r) => `<div class="c">${fields.map((f) => `${f[1]}: <b>${esc(r[f[0]])}</b>`).join('<br>')}</div>`).join('');
+    h += `<div class="c">${fields.map((f) => `<label>${f[1]}<input id="f_${f[0]}" type="${f[2] || 'text'}"></label>`).join('')}<button class="p" onclick="addRow('${at}')">যোগ করুন</button></div>`;
+  }
+  if (at !== page) return;
+  $('app').innerHTML = h + '<nav>' + ['Home', 'History', 'Add', 'Reports', 'Family'].map((p) => `<button class="${p === at ? 'p' : ''}" onclick="go('${p}')">${p}</button>`).join('') + '</nav>';
+  if (at === 'Add' && editing) {
+    $('type').value = editing.type; $('amt').value = editing.amount; $('cat').value = editing.category || '';
+    $('from').value = editing.wallet_id; if (editing.to_wallet_id) $('to').value = editing.to_wallet_id;
+  }
+}
+async function save() {
+  const type = val('type');
+  const row = { family_id: fam.id, type, amount: Number(val('amt')), category: val('cat'), wallet_id: val('from'), to_wallet_id: type === 'transfer' ? val('to') : null };
+  if (!(row.amount > 0)) return alert('পরিমাণ দিন');
+  if (row.wallet_id === row.to_wallet_id) return alert('দুইটা আলাদা wallet বাছুন');
+  const q = editing ? db.from('transactions').update(row).eq('id', editing.id) : db.from('transactions').insert({ ...row, member_name: localStorage.me });
+  const done = await run(q.select());
+  if (!done.length) return alert('অনুমতি নেই');
+  go('Home');
+}
+function edit(id) { const x = tx.find((t) => t.id === id); go('Add'); editing = x; }
+async function del(id) {
+  if (!confirm('মুছে ফেলবেন?')) return;
+  const done = await run(db.from('transactions').delete().eq('id', id).select());
+  if (!done.length) alert('অনুমতি নেই');
+  render();
+}
+async function status(id, s) { await run(db.from('transactions').update({ status: s }).eq('id', id)); render(); }
+async function addRow(name) {
+  const [table, fields] = LISTS[name];
+  const row = { family_id: fam.id };
+  fields.forEach((f) => { const v = val('f_' + f[0]); if (v) row[f[0]] = v; });
+  await run(db.from(table).insert(row));
+  render();
+}
+function theme(t) { localStorage.theme = t; document.documentElement.className = t; }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && fam && localStorage.me && !['Add', ...Object.keys(LISTS)].includes(page)) render(); });
+start();
+</script>
+</body>
+</html>
